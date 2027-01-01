@@ -13,7 +13,7 @@ function forecast() {
     hourly.temperature_2m.push(8);
     hourly.weather_code.push(3);
   }
-  return { timezone: 'Europe/Berlin', current: { time: '2027-01-01T17:00', is_day: 1, temperature_2m: 8, weather_code: 3 },
+  return { timezone: 'Europe/Berlin', utc_offset_seconds: 3600, current: { time: '2027-01-01T17:00', is_day: 1, temperature_2m: 8, weather_code: 3 },
     hourly, daily: { time: ['2027-01-01'], weather_code: [3], temperature_2m_max: [14], temperature_2m_min: [2] } };
 }
 
@@ -169,9 +169,10 @@ test('the compact next arrow works twice without refocusing', async ({ page }) =
   await expect(box.locator('.stars-date')).toContainText(/3 Jan|Jan 3/);
 });
 
-function clearNights(timezone, date) {
+function clearNights(timezone, date, offset) {
   const data = forecast();
   data.timezone = timezone;
+  data.utc_offset_seconds = offset;
   data.hourly.time = data.hourly.time.map((_, i) => new Date(Date.parse(date) + i * 3600000).toISOString().slice(0, 16));
   data.hourly.cloud_cover.fill(0);
   data.hourly.precipitation_probability.fill(0);
@@ -179,19 +180,31 @@ function clearNights(timezone, date) {
 }
 
 test('both 02:00 readings count on the Berlin autumn night', async ({ page }) => {
-  const data = clearNights('Europe/Berlin', '2027-10-30');
-  for (const values of Object.values(data.hourly)) values.splice(26, 0, values[26]);
+  const data = clearNights('Europe/Berlin', '2027-10-30', 7200);
+  data.hourly.is_day[31] = 0; // 07:00 on the fixed summer offset is 06:00 local after the change.
   const { box } = await open(page, { data, now: '2027-10-30T16:00:00Z' });
   await expect(box.locator('.stars-summary')).toContainText('18:00–07:00');
   await expect(box.locator('.in-window')).toHaveCount(14);
   await expect(box.locator('.stars-hour[aria-label*="02:00"]')).toHaveCount(2);
 });
 
-for (const [date, now] of [['2027-04-03', '2027-04-03T07:00Z'], ['2027-10-02', '2027-10-02T07:30Z']]) {
+test('the 02:00 forecast row in spring belongs to 03:00 in Berlin', async ({ page }) => {
+  const data = clearNights('Europe/Berlin', '2027-03-27', 3600);
+  data.hourly.cloud_cover[26] = 87;
+  const { box } = await open(page, { data, now: '2027-03-27T17:00Z' });
+  await expect(box.locator('.stars-hour').nth(8)).toContainText('03:00');
+  await expect(box.locator('.stars-hour').nth(8)).toContainText('87%');
+  await expect(box.locator('.unknown')).toHaveCount(0);
+});
+
+for (const [date, now, offset, end] of [
+  ['2027-04-03', '2027-04-03T07:00Z', 39600, '06:30'],
+  ['2027-10-02', '2027-10-02T07:30Z', 37800, '07:30'],
+]) {
   test('Lord Howe keeps hourly readings across the half-hour change on ' + date, async ({ page }) => {
-    const data = clearNights('Australia/Lord_Howe', date);
+    const data = clearNights('Australia/Lord_Howe', date, offset);
     const { box } = await open(page, { data, now });
-    await expect(box.locator('.stars-summary')).toContainText('18:00–07:00');
+    await expect(box.locator('.stars-summary')).toContainText('18:00–' + end);
     await expect(box.locator('.unknown')).toHaveCount(0);
     await box.locator('.stars-night').nth(1).click();
     await expect(box.locator('.in-window')).toHaveCount(13);
@@ -199,9 +212,23 @@ for (const [date, now] of [['2027-04-03', '2027-04-03T07:00Z'], ['2027-10-02', '
   });
 }
 
+for (const hasOffset of [true, false]) {
+  test('an unknown zone advances with cached data ' + (hasOffset ? 'with' : 'without') + ' an offset', async ({ page }) => {
+    const data = forecast();
+    data.timezone = 'Unknown/City';
+    data.current.time = '2027-01-01T18:45';
+    if (!hasOffset) delete data.utc_offset_seconds;
+    const { box, asked } = await open(page, { data, now: '2027-01-01T17:50Z' });
+    await expect(box.locator('.stars-hour').first()).toContainText('18:00');
+    await page.clock.setFixedTime(new Date('2027-01-01T18:01Z'));
+    await page.reload();
+    await expect(box.locator('.stars-hour').first()).toContainText('19:00');
+    expect(asked).toHaveLength(1);
+  });
+}
+
 test('a single clear repeated hour has distinct start and end labels', async ({ page }) => {
-  const data = clearNights('Europe/Berlin', '2027-10-30');
-  for (const values of Object.values(data.hourly)) values.splice(26, 0, values[26]);
+  const data = clearNights('Europe/Berlin', '2027-10-30', 7200);
   data.hourly.cloud_cover.fill(90);
   data.hourly.cloud_cover[26] = 0;
   const { box } = await open(page, { data, now: '2027-10-30T16:03:17.456Z' });

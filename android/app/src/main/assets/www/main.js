@@ -1420,7 +1420,7 @@ export async function loadWeather(force = false) {
   const cached = phonePlace ? phoneForecast : store.get('wx', null);
   // a new place starts from its own cache or from "Loading…", never from the previous place's forecast
   if (D.weather && weatherFor !== key) { D.weather = null; emit('weather'); }
-  if (cached && cached.key === key && !D.weather) { D.weather = cached.data; weatherFor = key; emit('weather'); }
+  if (cached && cached.key === key && !D.weather) { D.weather = cached.data; D.weatherAt = cached.at; weatherFor = key; emit('weather'); }
   // buildLayout keeps the widgets when the pages did not change, so a new unit must be drawn from here
   else if (D.weather && unit !== unitShown) emit('weather');
   unitShown = unit;
@@ -1443,12 +1443,14 @@ export async function loadWeather(force = false) {
     // an error answer (from Open-Meteo or the agent's fallback) must not be kept as the forecast for 14 minutes
     if (!data || !data.current) throw new Error('no forecast');
     if (weatherKey() !== key) return; // the place changed while this was on its way
+    const at = Date.now();
     if (phonePlace) {
       delete data.latitude;
       delete data.longitude;
-      phoneForecast = { key, at: Date.now(), data };
-    } else store.set('wx', { key, at: Date.now(), data });
+      phoneForecast = { key, at, data };
+    } else store.set('wx', { key, at, data });
     D.weather = data;
+    D.weatherAt = at;
     weatherFor = key;
     emit('weather');
   } catch (_) {

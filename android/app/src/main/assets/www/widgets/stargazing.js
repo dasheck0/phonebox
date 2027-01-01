@@ -6,9 +6,8 @@ const dateLabel = (stamp, options) => new Date(stamp).toLocaleDateString(LOCALE,
 const word = key => t('w.stars.' + key);
 const percent = n => Number.isFinite(n) && n >= 0 && n <= 100 ? n : null;
 
-// Open-Meteo's times are wall-clock labels at the chosen city. UTC here is just arithmetic on those labels,
-// independent of the phone's zone. Step through real hours so a spring clock change isn't a missing forecast.
-function localClock(weather, now) {
+// Use the city's clock for display and for grouping hours into nights.
+function localClock(weather) {
   if (weather.timezone) {
     try {
       const fmt = new Intl.DateTimeFormat('en-GB', { timeZone: weather.timezone, year: 'numeric', month: '2-digit',
@@ -18,41 +17,37 @@ function localClock(weather, now) {
         for (const part of fmt.formatToParts(ms)) p[part.type] = Number(part.value);
         return Date.UTC(p.year, p.month - 1, p.day, p.hour % 24, p.minute);
       };
-    } catch (_) { /* A WebView may lack this time zone. Use the forecast's current local time. */ }
+    } catch (_) { /* Older WebViews may not know this zone. */ }
   }
-  const offset = Date.parse(weather.current?.time + 'Z') - now;
-  return ms => ms + offset;
+  return null;
 }
 
-export function nights(weather) {
+// Open-Meteo uses the same UTC offset for every ISO timestamp in a response, even across a clock change.
+// If the field is absent, use the original fetch time even when redrawing a cached forecast.
+function forecastOffset(weather, local, receivedAt) {
+  if (Number.isFinite(weather.utc_offset_seconds)) return weather.utc_offset_seconds * 1000;
+  const minute = Math.floor(receivedAt / 60000) * 60000;
+  if (local) return local(minute) - minute;
+  // Open-Meteo's current conditions are sampled every 15 minutes.
+  const interval = HOUR / 4;
+  return Date.parse(weather.current?.time + 'Z') - Math.floor(minute / interval) * interval;
+}
+
+export function nights(weather, receivedAt = Date.now()) {
   const hr = weather.hourly;
   if (!Array.isArray(hr?.time) || !hr.time.length) return [];
-  const now = Math.floor(Date.now() / 60000) * 60000, local = localClock(weather, now), here = local(now);
-  const first = Date.parse(hr.time[0] + 'Z'), end = Date.parse(hr.time[hr.time.length - 1] + 'Z');
-  if (![first, end, here].every(Number.isFinite)) return [];
+  const city = localClock(weather), offset = forecastOffset(weather, city, receivedAt);
+  const local = city || (ms => ms + offset);
   const rows = new Map(), groups = new Map();
-  hr.time.forEach((time, i) => {
-    const stamp = Date.parse(time + 'Z');
-    if (!rows.has(stamp)) rows.set(stamp, []);
-    rows.get(stamp).push(i);
-  });
+  hr.time.forEach((time, i) => rows.set(Date.parse(time + 'Z') - offset, i));
+  const first = Date.parse(hr.time[0] + 'Z') - offset;
+  const end = Date.parse(hr.time[hr.time.length - 1] + 'Z') - offset;
+  if (![first, end].every(Number.isFinite)) return [];
 
-  // Group noon to noon. A real hole in the time axis must break a run just like a null percentage.
-  let start = now - here % HOUR;
-  // A half-hour change can put the estimate between two local hour marks.
-  start -= local(start) % HOUR;
-  // During the second occurrence of a repeated hour, its first reading has already passed.
-  if (local(start - HOUR) === local(start)) rows.get(local(start))?.shift();
-  let next = start;
-  while (next < start + 7 * 24 * HOUR + HOUR) {
-    const ms = next, stamp = local(ms);
-    // Keep repeated whole hours. After a fractional change, advance to the next :00 forecast row.
-    next = ms + HOUR;
-    const remainder = local(next) % HOUR;
-    if (remainder) next += HOUR - remainder;
-    if (stamp > end) break;
-    if (stamp < first) continue;
-    const i = rows.get(stamp)?.shift();
+  // Step along the actual forecast grid. A skipped row breaks a run just like a null percentage.
+  const start = first + Math.floor((Date.now() - first) / HOUR) * HOUR;
+  for (let ms = Math.max(start, first); ms <= end && ms < start + (7 * 24 + 1) * HOUR; ms += HOUR) {
+    const next = ms + HOUR, stamp = local(ms), i = rows.get(ms);
     if (hr.is_day?.[i] === 1) continue;
     const key = Math.floor((stamp - 12 * HOUR) / (24 * HOUR)) * 24 * HOUR;
     const cloud = percent(hr.cloud_cover?.[i]), rain = percent(hr.precipitation_probability?.[i]);
@@ -173,7 +168,7 @@ export function stargazing(box) {
       if (kind === 'cloudCover') return;
       const w = D.weather;
       head.replaceChildren(icon('moon'), word('title'), h('span', 'w-sub', weatherCity()));
-      nightsHere = w ? nights(w) : [];
+      nightsHere = w ? nights(w, D.weatherAt) : [];
       if (nightsHere.length) draw(nightsHere.find(n => n.key === selected) || nightsHere[0]);
       else {
         nav.replaceChildren();
