@@ -17,9 +17,9 @@ function forecast() {
     hourly, daily: { time: ['2027-01-01'], weather_code: [3], temperature_2m_max: [14], temperature_2m_min: [2] } };
 }
 
-async function open(page, { w = 12, h = 6, data = forecast(), mode = 'stargazing', stack = false } = {}) {
+async function open(page, { w = 12, h = 6, data = forecast(), mode = 'stargazing', stack = false, twoPages = false, now = '2027-01-01T16:00:00Z' } = {}) {
   const asked = [];
-  await page.clock.setFixedTime(new Date('2027-01-01T16:00:00Z'));
+  await page.clock.setFixedTime(new Date(now));
   await page.route('https://api.open-meteo.com/**', route => {
     asked.push(new URL(route.request().url()).searchParams.get('hourly').split(','));
     const hourly = { ...data.hourly };
@@ -27,7 +27,7 @@ async function open(page, { w = 12, h = 6, data = forecast(), mode = 'stargazing
     return route.fulfill({ json: { ...data, hourly } });
   });
   await page.goto('/panel/style.css');
-  await page.evaluate(({ w, h, mode, stack }) => {
+  await page.evaluate(({ w, h, mode, stack, twoPages }) => {
     localStorage.clear();
     const card = { type: 'forecast', options: { mode } };
     const widget = stack ? { type: 'stack', options: { widgets: [card] } } : card;
@@ -35,9 +35,9 @@ async function open(page, { w = 12, h = 6, data = forecast(), mode = 'stargazing
       night: { enabled: false }, rules: [], shortcuts: [], display: { idleReturnSec: 0, language: 'en' },
       weather: { city: 'Berlin', lat: 52.52, lon: 13.41, unit: 'celsius', model: '' },
       pages: [{ id: 'one', title: 'One', widgets: [{ id: 'fc', x: 0, y: 0, w, h, ...widget }] },
-        { id: 'hidden', enabled: false, widgets: [{ id: 'off', type: 'forecast', options: { mode: 'stargazing' }, x: 0, y: 0, w, h }] }],
+        { id: 'hidden', enabled: twoPages, widgets: [{ id: 'off', type: 'forecast', options: { mode: 'stargazing' }, x: 0, y: 0, w, h }] }],
     }));
-  }, { w, h, mode, stack });
+  }, { w, h, mode, stack, twoPages });
   await page.goto('/panel/');
   const box = page.locator('.w-forecast').first();
   await expect.poll(() => asked.length).toBeGreaterThan(0);
@@ -135,4 +135,75 @@ test('switching from an ordinary cached forecast requests the new field immediat
   await expect(box.locator('.stars-hour')).toHaveCount(13);
   expect(asked[0]).not.toContain('cloud_cover');
   expect(asked[asked.length - 1]).toContain('cloud_cover');
+});
+
+test('scrolling an overflowing hours chart does not wrap the pager', async ({ page }) => {
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  const { box } = await open(page, { w: 6, h: 3, twoPages: true });
+  const chart = box.locator('.stars-chart');
+  await expect.poll(() => chart.evaluate(el => el.scrollWidth > el.clientWidth)).toBe(true);
+  const swipe = target => target.evaluate(el => {
+    const finger = x => new Touch({ identifier: 1, target: el, clientX: x, clientY: 100 });
+    el.dispatchEvent(new TouchEvent('touchstart', { bubbles: true, touches: [finger(100)] }));
+    el.dispatchEvent(new TouchEvent('touchend', { bubbles: true, changedTouches: [finger(180)] }));
+    return document.getElementById('pager').scrollLeft;
+  });
+  expect(await swipe(chart.locator('.stars-hour').first())).toBe(0);
+  expect(await swipe(box.locator('.stars-summary'))).toBeGreaterThan(0);
+});
+
+test('night buttons keep keyboard focus after activation', async ({ page }) => {
+  const { box } = await open(page);
+  const second = box.locator('.stars-night').nth(1);
+  await second.press('Enter');
+  await expect(second).toBeFocused();
+  await expect(second).toHaveAttribute('aria-pressed', 'true');
+});
+
+test('the compact next arrow works twice without refocusing', async ({ page }) => {
+  const { box } = await open(page, { w: 3, h: 2 });
+  const next = box.locator('.stars-step').last();
+  await next.press('Enter');
+  await expect(next).toBeFocused();
+  await page.keyboard.press('Space');
+  await expect(box.locator('.stars-date')).toContainText(/3 Jan|Jan 3/);
+});
+
+function clearNights(timezone, date) {
+  const data = forecast();
+  data.timezone = timezone;
+  data.hourly.time = data.hourly.time.map((_, i) => new Date(Date.parse(date) + i * 3600000).toISOString().slice(0, 16));
+  data.hourly.cloud_cover.fill(0);
+  data.hourly.precipitation_probability.fill(0);
+  return data;
+}
+
+test('both 02:00 readings count on the Berlin autumn night', async ({ page }) => {
+  const data = clearNights('Europe/Berlin', '2027-10-30');
+  for (const values of Object.values(data.hourly)) values.splice(26, 0, values[26]);
+  const { box } = await open(page, { data, now: '2027-10-30T16:00:00Z' });
+  await expect(box.locator('.stars-summary')).toContainText('18:00–07:00');
+  await expect(box.locator('.in-window')).toHaveCount(14);
+  await expect(box.locator('.stars-hour[aria-label*="02:00"]')).toHaveCount(2);
+});
+
+for (const [date, now] of [['2027-04-03', '2027-04-03T07:00Z'], ['2027-10-02', '2027-10-02T07:30Z']]) {
+  test('Lord Howe keeps hourly readings across the half-hour change on ' + date, async ({ page }) => {
+    const data = clearNights('Australia/Lord_Howe', date);
+    const { box } = await open(page, { data, now });
+    await expect(box.locator('.stars-summary')).toContainText('18:00–07:00');
+    await expect(box.locator('.unknown')).toHaveCount(0);
+    await box.locator('.stars-night').nth(1).click();
+    await expect(box.locator('.in-window')).toHaveCount(13);
+    await expect(box.locator('.unknown')).toHaveCount(0);
+  });
+}
+
+test('a single clear repeated hour has distinct start and end labels', async ({ page }) => {
+  const data = clearNights('Europe/Berlin', '2027-10-30');
+  for (const values of Object.values(data.hourly)) values.splice(26, 0, values[26]);
+  data.hourly.cloud_cover.fill(90);
+  data.hourly.cloud_cover[26] = 0;
+  const { box } = await open(page, { data, now: '2027-10-30T16:03:17.456Z' });
+  await expect(box.locator('.stars-summary')).toContainText('02:00 (UTC+2)–02:00 (UTC+1)');
 });

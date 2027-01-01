@@ -5328,6 +5328,8 @@ function listUnder(el) {
 /** Whether a sideways move that starts on el belongs to el (a slider, the volume bar, a list, the station carousel), not to the pager. */
 function swipeOwnedByTarget(el) {
   if (pagesVertical) return !!el.closest?.('input, textarea, select, [contenteditable]') || !!listUnder(el) || !swipeTurnsPage(el);
+  const chart = el.closest?.('.stars-chart');
+  if (chart && chart.scrollWidth > chart.clientWidth + 1 && /auto|scroll/.test(getComputedStyle(chart).overflowX)) return true;
   return !!el.closest?.('input, textarea, select, [contenteditable], .s-list, .vb, .radio-carousel-track, .ac-dial, .gh-grid.scrolls') || !swipeTurnsPage(el);
 }
 

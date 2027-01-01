@@ -27,7 +27,7 @@ function localClock(weather, now) {
 export function nights(weather) {
   const hr = weather.hourly;
   if (!Array.isArray(hr?.time) || !hr.time.length) return [];
-  const now = Date.now(), local = localClock(weather, now), here = local(now);
+  const now = Math.floor(Date.now() / 60000) * 60000, local = localClock(weather, now), here = local(now);
   const first = Date.parse(hr.time[0] + 'Z'), end = Date.parse(hr.time[hr.time.length - 1] + 'Z');
   if (![first, end, here].every(Number.isFinite)) return [];
   const rows = new Map(), groups = new Map();
@@ -38,11 +38,18 @@ export function nights(weather) {
   });
 
   // Group noon to noon. A real hole in the time axis must break a run just like a null percentage.
-  const start = now - here % HOUR;
+  let start = now - here % HOUR;
+  // A half-hour change can put the estimate between two local hour marks.
+  start -= local(start) % HOUR;
   // During the second occurrence of a repeated hour, its first reading has already passed.
   if (local(start - HOUR) === local(start)) rows.get(local(start))?.shift();
-  for (let j = 0; j < 7 * 24 + 1; j++) {
-    const ms = start + j * HOUR, stamp = local(ms);
+  let next = start;
+  while (next < start + 7 * 24 * HOUR + HOUR) {
+    const ms = next, stamp = local(ms);
+    // Keep repeated whole hours. After a fractional change, advance to the next :00 forecast row.
+    next = ms + HOUR;
+    const remainder = local(next) % HOUR;
+    if (remainder) next += HOUR - remainder;
     if (stamp > end) break;
     if (stamp < first) continue;
     const i = rows.get(stamp)?.shift();
@@ -50,20 +57,22 @@ export function nights(weather) {
     const key = Math.floor((stamp - 12 * HOUR) / (24 * HOUR)) * 24 * HOUR;
     const cloud = percent(hr.cloud_cover?.[i]), rain = percent(hr.precipitation_probability?.[i]);
     const missing = hr.is_day?.[i] !== 0 || cloud == null || rain == null;
-    const until = local(ms + HOUR);
-    // A window ending at the same clock reading would look like zero minutes at the autumn change.
-    const good = !missing && cloud <= 30 && rain <= 20 && until > stamp;
+    const until = local(next);
+    const good = !missing && cloud <= 30 && rain <= 20;
     if (!groups.has(key)) groups.set(key, { key, hours: [], best: [], missing: false });
     const night = groups.get(key);
-    night.hours.push({ stamp, until, cloud, rain, missing, good });
+    night.hours.push({ ms, next, stamp, until, cloud, rain, missing, good });
     if (missing) night.missing = true;
   }
   for (const night of groups.values()) {
-    let run = [];
+    let run = [], longest = 0;
     for (const hour of night.hours) {
-      if (!hour.good || (run.length && run[run.length - 1].until !== hour.stamp)) run = [];
+      if (!hour.good || (run.length && run[run.length - 1].next !== hour.ms)) run = [];
       if (hour.good) run.push(hour);
-      if (run.length > night.best.length) night.best = run;
+      if (run.length && hour.next - run[0].ms > longest) {
+        longest = hour.next - run[0].ms;
+        night.best = run;
+      }
     }
   }
   return [...groups.values()];
@@ -85,6 +94,7 @@ export function stargazing(box) {
   summary.setAttribute('aria-live', 'polite');
 
   function draw(night) {
+    const focusIndex = Array.from(nav.children).indexOf(document.activeElement);
     selected = night.key;
     const at = nightsHere.indexOf(night);
     const day = n => dateLabel(n.key, { weekday: 'short', day: 'numeric', month: 'short' });
@@ -101,7 +111,13 @@ export function stargazing(box) {
       chip.classList.toggle('has-window', n.best.length > 0);
       return chip;
     }), step(1));
+    if (focusIndex >= 0) nav.children[focusIndex]?.focus({ preventScroll: true });
     const { hours, best } = night;
+    // Distinguish the two occurrences even when a window starts and ends at the same clock time.
+    const timeLabel = (stamp, ms) => {
+      if (!hours.some(other => other.stamp === stamp && other.ms !== ms)) return clock(stamp);
+      return clock(stamp) + ' (UTC' + (stamp >= ms ? '+' : '') + (stamp - ms) / HOUR + ')';
+    };
     const value = n => n == null ? '—' : n + '%';
     const details = (cloud, rain, limit) => {
       const mark = limit ? ' ≤ ' : ' ';
@@ -113,10 +129,11 @@ export function stargazing(box) {
       picked = null;
       let label, reason;
       if (hour) {
-        label = dateLabel(hour.stamp, { day: 'numeric', month: 'short' }) + ' · ' + clock(hour.stamp);
+        label = dateLabel(hour.stamp, { day: 'numeric', month: 'short' }) + ' · ' + timeLabel(hour.stamp, hour.ms);
         reason = hour.missing ? word('missing') : details(hour.cloud, hour.rain, false);
       } else if (best.length) {
-        label = clock(best[0].stamp) + '–' + clock(best[best.length - 1].until);
+        const last = best[best.length - 1];
+        label = timeLabel(best[0].stamp, best[0].ms) + '–' + timeLabel(last.until, last.next);
         reason = details(Math.max(...best.map(s => s.cloud)), Math.max(...best.map(s => s.rain)), true);
       } else {
         label = word(night.missing ? 'missing' : 'poor');
@@ -127,7 +144,7 @@ export function stargazing(box) {
     describe();
     const columns = hours.map(hour => {
       const time = clock(hour.stamp);
-      const label = dateLabel(hour.stamp, { weekday: 'long', day: 'numeric', month: 'long' }) + ' ' + time + ' · ' +
+      const label = dateLabel(hour.stamp, { weekday: 'long', day: 'numeric', month: 'long' }) + ' ' + timeLabel(hour.stamp, hour.ms) + ' · ' +
         (hour.missing ? word('missing') : details(hour.cloud, hour.rain, false));
       const fill = h('i');
       if (!hour.missing) fill.style.height = hour.cloud + '%';
