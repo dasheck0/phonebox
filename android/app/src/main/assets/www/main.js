@@ -1403,7 +1403,9 @@ function readPhonePlace() {
 const weatherKey = () => {
   const { lat, lon } = phonePlace || cfg.weather || DEFAULT_CFG.weather;
   const model = wxModel();
-  return `${phonePlace ? 'phone' : 'v3'}:${lat},${lon}${model ? ':' + model : ''}`;
+  // A forecast cached for the ordinary ranges has no hourly cloud cover.
+  const fields = anyNeeds('cloudCover') ? 'clouds:' : '';
+  return `${fields}${phonePlace ? 'phone' : 'v3'}:${lat},${lon}${model ? ':' + model : ''}`;
 };
 window.onWeatherLocation = () => loadWeather();
 // the agent passes only known model names; this guard keeps a hand-edited cached config out of the URL as well
@@ -1429,7 +1431,7 @@ export async function loadWeather(force = false) {
   try {
     const url = `https://api.open-meteo.com/v1/forecast?latitude=${lat}&longitude=${lon}` +
       '&current=temperature_2m,apparent_temperature,relative_humidity_2m,weather_code,is_day' +
-      '&hourly=temperature_2m,weather_code,precipitation_probability,is_day' +
+      '&hourly=temperature_2m,weather_code,precipitation_probability,is_day' + (anyNeeds('cloudCover') ? ',cloud_cover' : '') +
       '&daily=weather_code,temperature_2m_max,temperature_2m_min,precipitation_probability_max,sunrise,sunset,daylight_duration,uv_index_max' +
       '&timezone=auto&forecast_days=7' + (wxModel() ? '&models=' + wxModel() : '');
     const ctl = new AbortController();
@@ -7032,7 +7034,7 @@ if (PREVIEW) {
     cfg = { ...DEFAULT_CFG, ...c, night: { ...(c.night || {}), enabled: false }, display: { ...(c.display || {}), idleReturnSec: 0 } };
     buildLayout();
     applyDisplay();
-    const wk = JSON.stringify(cfg.weather);
+    const wk = JSON.stringify([cfg.weather, anyNeeds('weather'), anyNeeds('cloudCover')]);
     if (wk !== weatherKey) { weatherKey = wk; loadWeather(); }
     // the editor's page index counts hidden pages too, and its sub pages stand where you put them
     const list = cfg.pages || [], sel = list[e.data.page];
